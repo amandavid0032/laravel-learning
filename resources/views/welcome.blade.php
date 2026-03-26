@@ -1,3 +1,4 @@
+@extends('layouts.masterlayout')
 <!DOCTYPE html>
 <html lang="en">
 <head>
