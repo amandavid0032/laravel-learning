@@ -14,15 +14,59 @@
         }
 
         .container {
-            max-width: 1000px;
+            max-width: 1100px;
             margin: 40px auto;
             padding: 20px;
         }
 
+        .header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 20px;
+        }
+
         h1 {
-            text-align: center;
             color: #333;
-            margin-bottom: 25px;
+        }
+
+        .btn {
+            padding: 8px 14px;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 13px;
+            text-decoration: none;
+            display: inline-block;
+            transition: 0.2s ease;
+        }
+
+        .btn-add {
+            background-color: #27ae60;
+            color: #fff;
+        }
+
+        .btn-add:hover {
+            background-color: #219150;
+        }
+
+        .btn-view {
+            background-color: #3498db;
+            color: #fff;
+        }
+
+        .btn-edit {
+            background-color: #f39c12;
+            color: #fff;
+        }
+
+        .btn-delete {
+            background-color: #e74c3c;
+            color: #fff;
+        }
+
+        .btn:hover {
+            opacity: 0.85;
         }
 
         table {
@@ -45,9 +89,8 @@
         }
 
         th {
-            font-size: 14px;
+            font-size: 13px;
             text-transform: uppercase;
-            letter-spacing: 0.5px;
         }
 
         tbody tr {
@@ -59,56 +102,88 @@
             background-color: #f1f7ff;
         }
 
-        tbody tr:last-child {
-            border-bottom: none;
-        }
-
         td {
-            color: #555;
             font-size: 14px;
+            color: #555;
         }
 
-        .serial {
-            font-weight: bold;
-            color: #2c3e50;
+        .actions {
+            display: flex;
+            gap: 6px;
         }
 
         @media (max-width: 600px) {
+            .actions {
+                flex-direction: column;
+            }
+
             th, td {
-                padding: 10px;
                 font-size: 12px;
+                padding: 10px;
             }
         }
     </style>
 </head>
 <body>
 
-    <div class="container">
+<div class="container">
+
+    <!-- Header Section -->
+    <div class="header">
         <h1>User List</h1>
-
-        <table>
-            <thead>
-                <tr>
-                    <th>#</th>
-                    <th>Name</th>
-                    <th>Email</th>
-                    <th>Phone</th>
-                </tr>
-            </thead>
-
-            <tbody>
-                @foreach ($data as $id => $user)
-                    <tr>
-                        <td class="serial">{{ $loop->iteration }}</td>
-                        <td>{{ $user->name }}</td>
-                        <td>{{ $user->email }}</td>
-                        <td>{{ $user->user_phone }}</td>
-                    </tr>
-                @endforeach
-            </tbody>
-        </table>
-
+        <a href="/newuser" class="btn btn-add">+ Add New User</a>
     </div>
+
+    <table>
+        <thead>
+            <tr>
+                <th>S.No</th>
+                <th>Name</th>
+                <th>Department</th>
+                <th>city</th>
+                <th>Email</th>
+                <th>Phone</th>
+                <th>Age</th>
+                <th>Actions</th>
+            </tr>
+        </thead>
+
+        <tbody>
+            @foreach ($data as $user)
+                <tr>
+                    <td>{{ $loop->iteration }}</td>
+                    <td>{{ $user->name }}</td>
+                    <td>{{ $user->department_name}}</td>
+                    <td>{{ $user->city}}</td>
+                    <td>{{ $user->email }}</td>
+                    <td>{{ $user->phone }}</td>
+                    <td>{{ $user->age }}</td>
+
+                    <td class="actions">
+                        <!-- View -->
+                        <a href="" class="btn btn-view">View</a>
+
+                        <!-- Edit -->
+                        <a href="" class="btn btn-edit">Edit</a>
+
+                        <!-- Delete -->
+                        <form action="" method="POST" onsubmit="return confirm('Are you sure?')">
+                            @csrf
+                            @method('DELETE')
+                            <button type="submit" class="btn btn-delete">Delete</button>
+                        </form>
+                    </td>
+
+                </tr>
+               
+            @endforeach
+        </tbody>
+         <div class="mt-5">
+                    {{-- {{ $data->links()}} --}}
+                </div>
+    </table>
+
+</div>
 
 </body>
 </html>

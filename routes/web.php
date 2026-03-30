@@ -13,3 +13,6 @@ Route::get('/test',function(){
 
 
 Route::get('/',[TestController::class,'showUsers']);
+Route::post('/adduser',[TestController::class,'addUser'])->name('addUser');
+
+Route::view('newuser','/create');
