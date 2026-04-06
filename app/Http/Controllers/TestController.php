@@ -7,14 +7,20 @@ use Illuminate\Support\Facades\DB;
 
 class TestController extends Controller
 {
-    public function showUsers(){
- $users=DB::table('users')
-           ->join('departments','users.department_id','=','departments.id')
-            ->get();
 
-//   $union=DB::          
- return view('test',['data'=>$users]);
- }
+//   public function showUsers(){
+//  $users=DB::table('users')
+//            ->join('departments','users.department_id','=','departments.id')
+//             ->get();
+
+// //   $union=DB::          
+//  return view('test',['data'=>$users]);
+//  }
+
+public function showUsers(){
+    $users=DB::select("select * from users join departments on users.department_id=departments.id");
+    return view('test',['data'=>$users]);
+}
 
  public function addUser(Request $req){
 
