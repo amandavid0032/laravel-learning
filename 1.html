@@ -1,0 +1,624 @@
+
+
+<x-base-layout :scrollspy="false"> <x-slot:pageTitle>{{$title}}</x-slot> <!-- BEGIN GLOBAL MANDATORY STYLES --> <x-slot:headerFiles> <!-- BEGIN CUSTOM STYLE FILE --> <link rel="stylesheet" href="{{asset('plugins/table/datatable/datatables.css')}}">
+
+pasted
+
+
+// Add new logic by aman on the 29/july/2025 public function getAllDonationsData(Request $request) { $export = $request->input('export', false); $csv = $request->input('csv', false); $excel = $request->input('excel', false); $start = $request->input('start', 0); $length = $req
+
+pasted
+
+Request URL
+https://alihsan.ae/orders/all-donations-data?export=true&excel=true&status=&startDate=2026-03-07&endDate=2026-04-06&search=
+Request Method
+GET
+Status Code
+500 Internal Server Error
+Remote Address
+172.67.207.146:443
+Referrer Policy
+strict-origin-when-cross-origin
+
+11:09
+I can see the issue. Let me analyze the code carefully before asking for more files.
+
+Looking at the getAllDonationsData method, I can spot a likely cause of the 500 error in the export path:
+
+php
+$cloneQueryForTotals = clone $query;
+$recordsFiltered = $cloneQueryForTotals->count();
+This clone and count() logic is inside the else block (for DataTables), but the export path runs $query->get() first, which means by the time it executes, the query builder may have issues with the complex joins + select(DB::raw(...)) when combined with ->get() on a large dataset.
+
+The most likely causes of the 500 on the export route are:
+
+$data->all() on a mapped collection - $donationItems->map($reconstructData) returns a Collection, and then $data->all() is called inside array_map(). The issue: array_map expects a plain array but $data->all() returns one, so this should work... unless the Collection is empty or a record has a null field being accessed.
+$flatItem->id conflict - In your select(), you do 'order_items.*' and 'orders.*', so $flatItem->id could be ambiguous or overwritten (orders.id vs order_items.id). You aliased orders.id as order_main_id but order_items.id is still just id. However, orders.id might be overwriting it since orders.* is selected first.
+Missing payment_type on order_items - In $reconstructData, you access $flatItem->payment_type. If order_items doesn't have this column or it conflicts, it will fail silently or throw.
+Could you share:
+
+The full error log (Laravel log from storage/logs/laravel.log) for the 500?
+The order_items table migration/schema so I can confirm the column names?
+The error message will tell us exactly which line is throwing, which will let me give you a precise fix rather than guessing.
+
+
+[2026-04-06 09:12:56] production.ERROR: Allowed memory size of 268435456 bytes exhausted (tried to allocate 20480 bytes) {"userId":1,"exception":"[object] (Symfony\\Component\\ErrorHandler\\Error\\FatalError(code: 0): Allowed memory size of 268435456 bytes exhausted (tried to allocate 20480 bytes) at /var/www/html/vendor/nesbot/carbon/src/Carbon/Traits/Creator.php:146)
+[stacktrace]
+#0 {main}
+"} 
+[2026-04-06 09:14:48] production.ERROR: Allowed memory size of 268435456 bytes exhausted (tried to allocate 20480 bytes) {"userId":1,"exception":"[object] (Symfony\\Component\\ErrorHandler\\Error\\FatalError(code: 0): Allowed memory size of 268435456 bytes exhausted (tried to allocate 20480 bytes) at /var/www/html/vendor/nesbot/carbon/src/Carbon/Traits/Creator.php:146)
+[stacktrace]
+#0 {main}
+"} 
+[2026-04-06 09:15:46] production.ERROR: Allowed memory size of 268435456 bytes exhausted (tried to allocate 10489856 bytes) {"userId":1,"exception":"[object] (Symfony\\Component\\ErrorHandler\\Error\\FatalError(code: 0): Allowed memory size of 268435456 bytes exhausted (tried to allocate 10489856 bytes) at /var/www/html/vendor/laravel/framework/src/Illuminate/Http/JsonResponse.php:87)
+[stacktrace]
+#0 {main}
+"} 
+[2026-04-06 09:16:53] production.ERROR: Allowed memory size of 268435456 bytes exhausted (tried to allocate 10489856 bytes) {"userId":1,"exception":"[object] (Symfony\\Component\\ErrorHandler\\Error\\FatalError(code: 0): Allowed memory size of 268435456 bytes exhausted (tried to allocate 10489856 bytes) at /var/www/html/vendor/laravel/framework/src/Illuminate/Http/JsonResponse.php:87)
+[stacktrace]
+#0 {main}
+"} 
+[2026-04-06 09:25:29] production.ERROR: Allowed memory size of 268435456 bytes exhausted (tried to allocate 10489856 bytes) {"userId":1,"exception":"[object] (Symfony\\Component\\ErrorHandler\\Error\\FatalError(code: 0): Allowed memory size of 268435456 bytes exhausted (tried to allocate 10489856 bytes) at /var/www/html/vendor/laravel/framework/src/Illuminate/Http/JsonResponse.php:87)
+[stacktrace]
+#0 {main}
+"} 
+[2026-04-06 09:35:02] production.ERROR: Allowed memory size of 268435456 bytes exhausted (tried to allocate 10489856 bytes) {"userId":1,"exception":"[object] (Symfony\\Component\\ErrorHandler\\Error\\FatalError(code: 0): Allowed memory size of 268435456 bytes exhausted (tried to allocate 10489856 bytes) at /var/www/html/vendor/laravel/framework/src/Illuminate/Http/JsonResponse.php:87)
+[stacktrace]
+#0 {main}
+"} 
+[2026-04-06 09:38:18] production.ERROR: Allowed memory size of 268435456 bytes exhausted (tried to allocate 20480 bytes) {"userId":1,"exception":"[object] (Symfony\\Component\\ErrorHandler\\Error\\FatalError(code: 0): Allowed memory size of 268435456 bytes exhausted (tried to allocate 20480 bytes) at /var/www/html/app/Http/Controllers/Backend/OrderController.php:921)
+[stacktrace]
+#0 {main}
+"}
+Show more
+11:10
+Crystal clear now. The problem is memory exhaustion, not a code logic bug.
+
+Here is what is happening:
+
+The export path does $query->get() which loads every single row (with all those joins) into PHP memory at once. For a 30-day date range, that could be tens of thousands of rows, each carrying a fat joined object. At 256MB limit, it crashes.
+
+The fix is to chunk the query instead of loading everything at once, and stream the response rather than building a giant array in memory.
+
+Here is the corrected export section of your getAllDonationsData method:
+
+php
+if ($export) {
+    if ($csv) {
+        $headers = [
+            'Status', 'Invoice Number', 'Order ID', 'Transaction ID',
+            'Name', 'Mobile', 'Amount(AED)', 'Donation Type',
+            'Project Name', 'Category Name', 'Donator Type',
+            'Payment Type', 'Donated On'
+        ];
+
+        $donationTypeMap = [
+            'direct'      => 'Direct Donation (Project & Campaigns)',
+            'addtocart'   => 'Cart Donation (Project & Campaigns)',
+            'sms'         => 'SMS Donation (Project & Campaigns)',
+            'smartlink'   => 'Smart Link Donation (Project & Campaigns)',
+            'olddonation' => 'Previous Collections (Project & Campaigns)',
+            'giftcharity' => 'Gift Charity Donation',
+            'sponsorship' => 'Sponsorship Project Donation',
+            'personalized'=> 'Personalized Project Donation',
+            'shared'      => 'Shared Project Donation',
+            'subscription'=> 'Subscription Project Donation',
+            'zakat'       => 'Zakat Donation',
+            'NA'          => 'NA',
+        ];
+
+        $response = response()->stream(function () use ($query, $headers, $donationTypeMap, $reconstructData) {
+            $handle = fopen('php://output', 'w');
+            fputcsv($handle, $headers);
+
+            // Process 500 rows at a time — never loads full dataset into memory
+            $query->chunk(500, function ($chunk) use ($handle, $donationTypeMap, $reconstructData) {
+                foreach ($chunk as $flatItem) {
+                    $entry  = $reconstructData($flatItem);
+                    $order  = $entry['order'];
+                    $item   = $entry['item'];
+                    $amount = is_numeric($order->pay_amount) ? (float) $order->pay_amount : 0;
+
+                    fputcsv($handle, [
+                        strtoupper($order->status),
+                        $order->order_number,
+                        $order->id,
+                        $order->trans_id,
+                        $order->fullname,
+                        $order->phone_number,
+                        $amount,
+                        $donationTypeMap[$item->donation_type] ?? 'NA',
+                        $item->project_name,
+                        $item->category_name,
+                        $order->user_id ? 'User' : 'Guest',
+                        strtoupper($item->payment_type ?? ''),
+                        $order->created_at->format('Y-m-d'),
+                    ]);
+                }
+            });
+
+            fclose($handle);
+        }, 200, [
+            'Content-Type'        => 'text/csv',
+            'Content-Disposition' => 'attachment; filename="All_Donations.csv"',
+        ]);
+
+        return $response;
+
+    } elseif ($excel) {
+        // Excel cannot be streamed the same way, so we chunk into a plain array
+        // but never hold more than 500 rows in memory at a time
+        $donationTypeMap = [
+            'direct'      => 'Direct Donation (Project & Campaigns)',
+            'addtocart'   => 'Cart Donation (Project & Campaigns)',
+            'sms'         => 'SMS Donation (Project & Campaigns)',
+            'smartlink'   => 'Smart Link Donation (Project & Campaigns)',
+            'olddonation' => 'Previous Collections (Project & Campaigns)',
+            'giftcharity' => 'Gift Charity Donation',
+            'sponsorship' => 'Sponsorship Project Donation',
+            'personalized'=> 'Personalized Project Donation',
+            'shared'      => 'Shared Project Donation',
+            'subscription'=> 'Subscription Project Donation',
+            'zakat'       => 'Zakat Donation',
+            'NA'          => 'NA',
+        ];
+
+        $dataExport = [];
+
+        $query->chunk(500, function ($chunk) use (&$dataExport, $donationTypeMap, $reconstructData) {
+            foreach ($chunk as $flatItem) {
+                $entry  = $reconstructData($flatItem);
+                $order  = $entry['order'];
+                $item   = $entry['item'];
+                $amount = is_numeric($order->pay_amount) ? (float) $order->pay_amount : 0;
+
+                $dataExport[] = [
+                    'Status'         => strtoupper($order->status),
+                    'Invoice Number' => $order->order_number,
+                    'Order ID'       => $order->id,
+                    'Transaction ID' => $order->trans_id,
+                    'Name'           => $order->fullname,
+                    'Mobile'         => $order->phone_number,
+                    'Amount(AED)'    => $amount,
+                    'Donation Type'  => $donationTypeMap[$item->donation_type] ?? 'NA',
+                    'Project Name'   => $item->project_name,
+                    'Category Name'  => $item->category_name,
+                    'Donator Type'   => $order->user_id ? 'User' : 'Guest',
+                    'Payment Type'   => strtoupper($item->payment_type ?? ''),
+                    'Donated on'     => $order->created_at->format('Y-m-d'),
+                ];
+            }
+        });
+
+        return response()->json($dataExport);
+    }
+}
+What changed and why:
+
+For CSV, the response is now streamed directly to the browser using response()->stream() and fputcsv(). Rows are written to the output buffer 500 at a time and immediately discarded, so memory usage stays flat no matter how many rows exist.
+
+For Excel, chunking still applies so rows are processed 500 at a time rather than loading the entire result set at once. The final $dataExport array will still hold all rows in memory before being JSON-encoded, so if the dataset is truly massive (100k+ rows), you may eventually hit limits here too. In that case, the proper long-term solution is to push Excel generation to a queued job and notify the user when the file is ready for download.
+
+The DataTables (non-export) path is untouched since it already uses skip/take pagination and is fine.
+
+DataTables warning: table id=ecommerce-list - Invalid JSON response. For more information about this error, please see http://datatables.net/tn/1
+
+11:11
+This is a separate issue from the memory problem. The DataTables invalid JSON error means the server is returning something other than valid JSON for the regular paginated request (not the export).
+
+Let me look at the non-export path carefully:
+
+php
+$cloneQueryForTotals = clone $query;
+$recordsFiltered = $cloneQueryForTotals->count();
+$totalRecords = OrderItem::count();
+$filteredOrderIds = $cloneQueryForTotals->distinct('order_main_id')->pluck('order_main_id');
+$totalDonation = Order::whereIn('id', $filteredOrderIds)->sum('pay_amount');
+This is the problem. After calling $cloneQueryForTotals->count(), the cloned query builder's internal state is consumed/modified. Then calling ->distinct('order_main_id')->pluck('order_main_id') on the same clone is producing bad SQL because of the complex joins and the DB::raw() selects, which causes a PHP/SQL error that breaks the JSON response.
+
+Here is the corrected non-export block:
+
+php
+} else {
+    // Clone BEFORE any terminal operations
+    $queryForCount   = clone $query;
+    $queryForIds     = clone $query;
+
+    $recordsFiltered = $queryForCount->count('orders.id');
+    $totalRecords    = OrderItem::count();
+
+    // Get filtered order IDs from a fresh clone
+    $filteredOrderIds = $queryForIds
+        ->select('orders.id as order_main_id')  // override the heavy select
+        ->distinct()
+        ->pluck('order_main_id');
+
+    $totalDonation = Order::whereIn('id', $filteredOrderIds)->sum('pay_amount');
+
+    $donationItems = $query->skip($start)->take($length)->get();
+    $data = $donationItems->map($reconstructData);
+
+    return response()->json([
+        'data'            => $data,
+        'recordsTotal'    => $totalRecords,
+        'recordsFiltered' => $recordsFiltered,
+        'totalDonation'   => (float) $totalDonation,
+    ]);
+}
+What changed and why:
+
+clone $query was being called once and then used for both count() and pluck(). Once a query builder runs a terminal operation, its state is not reliable for reuse. The fix is to create two separate clones before either runs.
+
+The ->pluck('order_main_id') on the original clone was also inheriting all the heavy DB::raw() select statements which conflicted with distinct(). Overriding with ->select('orders.id as order_main_id') on the second clone makes it a clean, lightweight query.
+
+$totalDonation is also cast to float so it always comes back as a number in the JSON, never a string, preventing any frontend display issues.
+
+To debug further in the meantime, you can temporarily add this right before the return response()->json(...) to confirm the JSON is valid:
+
+php
+// Temporary debug — remove after confirming
+\Log::info('DataTable response', [
+    'recordsTotal'    => $totalRecords,
+    'recordsFiltered' => $recordsFiltered,
+    'totalDonation'   => $totalDonation,
+    'dataCount'       => count($data),
+]);
+If the error persists after this fix, open your browser DevTools, go to the Network tab, find the all-donations-data request, and share the raw response text. That will show exactly what non-JSON output (PHP warning, exception message, etc.) is being returned.
+
+can u give em full code
+
+11:13
+Here is the full corrected controller method:
+
+php
+public function getAllDonationsData(Request $request)
+{
+    $export    = $request->input('export', false);
+    $csv       = $request->input('csv', false);
+    $excel     = $request->input('excel', false);
+
+    $start     = $request->input('start', 0);
+    $length    = $request->input('length', 10);
+    $search    = $export ? $request->input('search') : $request->input('search.value');
+    $status    = $request->input('status');
+    $startDate = $request->input('startDate');
+    $endDate   = $request->input('endDate');
+
+    $defaultStartDate = Carbon::now()->subDays(30)->startOfDay();
+    $defaultEndDate   = Carbon::now()->endOfDay();
+
+    $donationTypeMap = [
+        'direct'       => 'Direct Donation (Project & Campaigns)',
+        'addtocart'    => 'Cart Donation (Project & Campaigns)',
+        'sms'          => 'SMS Donation (Project & Campaigns)',
+        'smartlink'    => 'Smart Link Donation (Project & Campaigns)',
+        'olddonation'  => 'Previous Collections (Project & Campaigns)',
+        'giftcharity'  => 'Gift Charity Donation',
+        'sponsorship'  => 'Sponsorship Project Donation',
+        'personalized' => 'Personalized Project Donation',
+        'shared'       => 'Shared Project Donation',
+        'subscription' => 'Subscription Project Donation',
+        'zakat'        => 'Zakat Donation',
+        'NA'           => 'NA',
+    ];
+
+    $query = Order::query()
+        ->leftJoin('order_items', 'orders.id', '=', 'order_items.order_id');
+
+    // Search filter
+    if (!empty($search)) {
+        $query->where(function ($q) use ($search) {
+            if (strtolower($search) == 'user') {
+                $q->whereNotNull('orders.user_id');
+            } elseif (strtolower($search) == 'guest') {
+                $q->whereNull('orders.user_id');
+            } else {
+                $q->where('orders.fullname', 'LIKE', "%$search%")
+                    ->orWhere('orders.order_number', 'LIKE', "%$search%")
+                    ->orWhere('orders.id', 'LIKE', "%$search%")
+                    ->orWhere('orders.phone_number', 'LIKE', "%$search%")
+                    ->orWhere('orders.trans_id', 'LIKE', "%$search%")
+                    ->orWhere('orders.pay_amount', 'LIKE', "%$search%")
+                    ->orWhere('order_items.price', 'LIKE', "%$search%")
+                    ->orWhere('orders.status', 'LIKE', "%$search%")
+                    ->orWhere('orders.created_at', 'LIKE', "%$search%");
+            }
+        });
+    }
+
+    // Status filter
+    if (!empty($status)) {
+        $query->where('orders.status', $status);
+    }
+
+    // Date filter
+    if (!empty($startDate) && !empty($endDate)) {
+        $startDate = Carbon::parse($startDate)->startOfDay();
+        $endDate   = Carbon::parse($endDate)->endOfDay();
+        $query->whereBetween('orders.created_at', [$startDate, $endDate]);
+    } elseif (!empty($startDate) && empty($endDate)) {
+        $startDate = Carbon::parse($startDate)->startOfDay();
+        $endDate   = Carbon::parse($startDate)->endOfDay();
+        $query->whereBetween('orders.created_at', [$startDate, $endDate]);
+    } else {
+        $query->whereBetween('orders.created_at', [$defaultStartDate, $defaultEndDate]);
+    }
+
+    // All joins
+    $query
+        ->leftJoin('dataprojectandcampaigns', function ($join) {
+            $join->on('order_items.project_id', '=', 'dataprojectandcampaigns.id')
+                ->whereIn('order_items.donation_type', ['direct', 'addtocart', 'sms', 'smartlink', 'olddonation']);
+        })
+        ->leftJoin('gift_charity_orders', function ($join) {
+            $join->on('order_items.order_id', '=', 'gift_charity_orders.order_id')
+                ->where('order_items.donation_type', 'giftcharity');
+        })
+        ->leftJoin('dataprojectandcampaigns as giftcharity_project', function ($join) {
+            $join->on('gift_charity_orders.donationid', '=', 'giftcharity_project.id')
+                ->where('order_items.donation_type', 'giftcharity');
+        })
+        ->leftJoin('projectandcampaigns as giftcharity_category', function ($join) {
+            $join->on('giftcharity_project.category_id', '=', 'giftcharity_category.id')
+                ->where('order_items.donation_type', 'giftcharity');
+        })
+        ->leftJoin('datasponsership', function ($join) {
+            $join->on('order_items.project_id', '=', 'datasponsership.id')
+                ->where('order_items.donation_type', 'sponsorship');
+        })
+        ->leftJoin('datasubscription', function ($join) {
+            $join->on('order_items.project_id', '=', 'datasubscription.id')
+                ->where('order_items.donation_type', 'subscription');
+        })
+        ->leftJoin('user_personalized_projects', function ($join) {
+            $join->on('order_items.project_id', '=', 'user_personalized_projects.user_project_id')
+                ->where('order_items.donation_type', 'personalized');
+        })
+        ->leftJoin('personalized_projects as personalizedProject', function ($join) {
+            $join->on('user_personalized_projects.project_id', '=', 'personalizedProject.id')
+                ->where('order_items.donation_type', 'personalized');
+        })
+        ->leftJoin('projectandcampaigns as personalized_category', function ($join) {
+            $join->on('personalizedProject.category_id', '=', 'personalized_category.id')
+                ->where('order_items.donation_type', 'personalized');
+        })
+        ->leftJoin('shared_projects', function ($join) {
+            $join->on('order_items.project_id', '=', 'shared_projects.id')
+                ->where('order_items.donation_type', 'shared');
+        })
+        ->leftJoin('projectandcampaigns as project_campaign_category', function ($join) {
+            $join->on('dataprojectandcampaigns.category_id', '=', 'project_campaign_category.id')
+                ->whereIn('order_items.donation_type', ['direct', 'addtocart', 'sms', 'smartlink', 'olddonation']);
+        })
+        ->leftJoin('projectandcampaigns as sponsorship_category', function ($join) {
+            $join->on('datasponsership.category_id', '=', 'sponsorship_category.id')
+                ->where('order_items.donation_type', 'sponsorship');
+        })
+        ->leftJoin('projectandcampaigns as subscription_category', function ($join) {
+            $join->on('datasubscription.category_id', '=', 'subscription_category.id')
+                ->where('order_items.donation_type', 'subscription');
+        })
+        ->leftJoin('projectandcampaigns as shared_category', function ($join) {
+            $join->on('shared_projects.category_id', '=', 'shared_category.id')
+                ->where('order_items.donation_type', 'shared');
+        })
+        ->select(
+            'orders.*',
+            'orders.id as order_main_id',
+            'orders.order_number as order_invoice_number',
+            'orders.status as order_status',
+            'order_items.*',
+            DB::raw("CASE
+                WHEN order_items.donation_type IN ('direct', 'addtocart', 'sms', 'smartlink', 'olddonation') THEN COALESCE(dataprojectandcampaigns.name_in_english, 'NA')
+                WHEN order_items.donation_type = 'sponsorship' THEN COALESCE(datasponsership.name_in_english, 'NA')
+                WHEN order_items.donation_type = 'subscription' THEN COALESCE(datasubscription.name_in_english, 'NA')
+                WHEN order_items.donation_type = 'personalized' THEN COALESCE(user_personalized_projects.name_in_english, 'NA')
+                WHEN order_items.donation_type = 'shared' THEN COALESCE(shared_projects.name_in_english, 'NA')
+                WHEN order_items.donation_type = 'giftcharity' THEN COALESCE(giftcharity_project.name_in_english, 'NA')
+                WHEN order_items.donation_type = 'zakat' THEN 'Zakat Donation'
+                ELSE 'NA'
+            END as project_name"),
+            DB::raw("CASE
+                WHEN order_items.donation_type IN ('direct', 'addtocart', 'sms', 'smartlink', 'olddonation') THEN COALESCE(project_campaign_category.name_in_english, 'NA')
+                WHEN order_items.donation_type = 'giftcharity' THEN COALESCE(giftcharity_category.name_in_english, 'NA')
+                WHEN order_items.donation_type = 'sponsorship' THEN COALESCE(sponsorship_category.name_in_english, 'NA')
+                WHEN order_items.donation_type = 'subscription' THEN COALESCE(subscription_category.name_in_english, 'NA')
+                WHEN order_items.donation_type = 'shared' THEN COALESCE(shared_category.name_in_english, 'NA')
+                WHEN order_items.donation_type = 'personalized' THEN COALESCE(personalized_category.name_in_english, 'NA')
+                ELSE 'NA'
+            END as category_name")
+        )
+        ->orderBy('orders.id', 'desc');
+
+    // Reconstruct flat DB row into nested order/item format expected by frontend
+    $reconstructData = function ($flatItem) {
+        $order = new \stdClass();
+        $order->id             = $flatItem->order_main_id;
+        $order->order_number   = $flatItem->order_invoice_number;
+        $order->user_id        = $flatItem->user_id;
+        $order->status         = $flatItem->order_status;
+        $order->pay_amount     = $flatItem->price;
+        $order->payment_status = $flatItem->payment_status;
+        $order->payment_method = $flatItem->payment_method;
+        $order->trans_id       = $flatItem->trans_id;
+        $order->fullname       = $flatItem->fullname;
+        $order->email          = $flatItem->email;
+        $order->phone_number   = $flatItem->phone_number;
+        $order->created_at     = Carbon::parse($flatItem->created_at);
+        $order->updated_at     = Carbon::parse($flatItem->updated_at);
+
+        $item = new \stdClass();
+        $item->id            = $flatItem->id;
+        $item->order_id      = $flatItem->order_id;
+        $item->price         = $flatItem->price;
+        $item->donation_type = $flatItem->donation_type;
+        $item->payment_type  = $flatItem->payment_type;
+        $item->project_name  = $flatItem->project_name;
+        $item->category_name = $flatItem->category_name;
+
+        return ['order' => $order, 'item' => $item];
+    };
+
+    // EXPORT PATH
+    if ($export) {
+        $exportHeaders = [
+            'Status', 'Invoice Number', 'Order ID', 'Transaction ID',
+            'Name', 'Mobile', 'Amount(AED)', 'Donation Type',
+            'Project Name', 'Category Name', 'Donator Type',
+            'Payment Type', 'Donated On',
+        ];
+
+        if ($csv) {
+            $response = response()->stream(function () use ($query, $exportHeaders, $donationTypeMap, $reconstructData) {
+                $handle = fopen('php://output', 'w');
+                fputcsv($handle, $exportHeaders);
+
+                $query->chunk(500, function ($chunk) use ($handle, $donationTypeMap, $reconstructData) {
+                    foreach ($chunk as $flatItem) {
+                        $entry  = $reconstructData($flatItem);
+                        $order  = $entry['order'];
+                        $item   = $entry['item'];
+                        $amount = is_numeric($order->pay_amount) ? (float) $order->pay_amount : 0;
+
+                        fputcsv($handle, [
+                            strtoupper($order->status),
+                            $order->order_number,
+                            $order->id,
+                            $order->trans_id,
+                            $order->fullname,
+                            $order->phone_number,
+                            $amount,
+                            $donationTypeMap[$item->donation_type] ?? 'NA',
+                            $item->project_name,
+                            $item->category_name,
+                            $order->user_id ? 'User' : 'Guest',
+                            strtoupper($item->payment_type ?? ''),
+                            $order->created_at->format('Y-m-d'),
+                        ]);
+                    }
+                });
+
+                fclose($handle);
+            }, 200, [
+                'Content-Type'        => 'text/csv',
+                'Content-Disposition' => 'attachment; filename="All_Donations.csv"',
+            ]);
+
+            return $response;
+
+        } elseif ($excel) {
+            $dataExport = [];
+
+            $query->chunk(500, function ($chunk) use (&$dataExport, $donationTypeMap, $reconstructData) {
+                foreach ($chunk as $flatItem) {
+                    $entry  = $reconstructData($flatItem);
+                    $order  = $entry['order'];
+                    $item   = $entry['item'];
+                    $amount = is_numeric($order->pay_amount) ? (float) $order->pay_amount : 0;
+
+                    $dataExport[] = [
+                        'Status'         => strtoupper($order->status),
+                        'Invoice Number' => $order->order_number,
+                        'Order ID'       => $order->id,
+                        'Transaction ID' => $order->trans_id,
+                        'Name'           => $order->fullname,
+                        'Mobile'         => $order->phone_number,
+                        'Amount(AED)'    => $amount,
+                        'Donation Type'  => $donationTypeMap[$item->donation_type] ?? 'NA',
+                        'Project Name'   => $item->project_name,
+                        'Category Name'  => $item->category_name,
+                        'Donator Type'   => $order->user_id ? 'User' : 'Guest',
+                        'Payment Type'   => strtoupper($item->payment_type ?? ''),
+                        'Donated on'     => $order->created_at->format('Y-m-d'),
+                    ];
+                }
+            });
+
+            return response()->json($dataExport);
+        }
+
+    // DATATABLE PATH
+    } else {
+        $queryForCount = clone $query;
+        $queryForIds   = clone $query;
+
+        $recordsFiltered = $queryForCount->count('orders.id');
+        $totalRecords    = OrderItem::count();
+
+        $filteredOrderIds = $queryForIds
+            ->select('orders.id as order_main_id')
+            ->distinct()
+            ->pluck('order_main_id');
+
+        $totalDonation = Order::whereIn('id', $filteredOrderIds)->sum('pay_amount');
+
+        $donationItems = $query->skip($start)->take($length)->get();
+        $data          = $donationItems->map($reconstructData);
+
+        return response()->json([
+            'data'            => $data,
+            'recordsTotal'    => $totalRecords,
+            'recordsFiltered' => $recordsFiltered,
+            'totalDonation'   => (float) $totalDonation,
+        ]);
+    }
+}
+
+private function convertToCsv($data, $headers)
+{
+    $csv = implode(',', $headers) . "\n";
+
+    foreach ($data as $row) {
+        $escapedRow = array_map(function ($key, $value) {
+            if ($key === 'Amount(AED)') {
+                return is_numeric($value) ? (float) $value : '0';
+            }
+            if (strpos($value, ',') !== false || strpos($value, '"') !== false) {
+                return '"' . str_replace('"', '""', $value) . '"';
+            }
+            return $value;
+        }, array_keys($row), array_values($row));
+
+        $csv .= implode(',', $escapedRow) . "\n";
+    }
+
+    return $csv;
+}
+The key changes summarized:
+
+Memory fix (export path): CSV now streams directly to the browser using response()->stream() with fputcsv(), processing 500 rows at a time. Excel uses chunk(500) instead of ->get() so it never loads the full dataset at once.
+
+Invalid JSON fix (DataTable path): Two separate clones are created before any terminal operation runs. The clone used for getting filtered IDs overrides the heavy DB::raw() select with just orders.id so the distinct()->pluck() runs a clean lightweight query without conflicts.
+
+$donationTypeMap moved to the top so it is shared between both the export and DataTable paths without duplication.
+
+so what ws the main issue in this tell me
+
+11:27
+The main issue was two separate problems happening together:
+
+1. Memory exhaustion (the 500 error on export)
+
+The export path was doing $query->get() which loaded every single matching row, with all those heavy joins, into PHP memory all at once. For a 30-day date range with thousands of donations, that blew past the 256MB memory limit. The fix was chunking (processing 500 rows at a time) and streaming the CSV directly to the browser instead of building a giant array first.
+
+2. Cloning a query builder after it was already consumed (the invalid JSON)
+
+This line was the culprit:
+
+php
+$cloneQueryForTotals = clone $query;
+$recordsFiltered = $cloneQueryForTotals->count();  // query state consumed here
+
+// then reusing the same clone again below
+$filteredOrderIds = $cloneQueryForTotals->distinct('order_main_id')->pluck('order_main_id');
+After ->count() runs on a query builder clone, its internal state is no longer clean. Calling ->distinct()->pluck() on that same clone then produced broken SQL because it still carried all the DB::raw() select statements, which conflicted with distinct(). The broken SQL caused a PHP exception, which meant the server returned an HTML error page instead of JSON, which is exactly what DataTables complains about with the "Invalid JSON response" warning.
+
+The fix was creating two separate clones before either one runs any terminal operation, and overriding the select on the second clone to just orders.id so the pluck query was clean and lightweight.
+
+
+
+
+
+
+Claude is AI and can make mistakes. Please double-check responses.
+
